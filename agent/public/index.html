@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DevPocket Agent</title>
+    <style>
+        :root { --bg: #09090b; --card: #18181b; --text: #fafafa; --primary: #7C3AED; --success: #10b981; --error: #ef4444; --border: #27272a; }
+        body { background: var(--bg); color: var(--text); font-family: 'Inter', sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+        .container { background: var(--card); padding: 40px; border-radius: 24px; box-shadow: 0 10px 40px rgba(0,0,0,0.5); width: 420px; text-align: center; border: 1px solid var(--border); transition: all 0.3s ease; }
+        h1 { margin-bottom: 10px; font-size: 28px; color: var(--primary); font-weight: 800; letter-spacing: -0.5px; }
+        h2 { margin-bottom: 20px; font-size: 16px; color: #a1a1aa; font-weight: 500; }
+        
+        input { width: 100%; padding: 14px; margin-bottom: 15px; background: #27272a; border: 1px solid #3f3f46; color: white; border-radius: 12px; box-sizing: border-box; font-size: 16px; transition: border-color 0.2s; }
+        input:focus { outline: none; border-color: var(--primary); }
+        
+        button { width: 100%; padding: 14px; background: var(--primary); color: white; border: none; border-radius: 12px; font-size: 16px; cursor: pointer; font-weight: 600; transition: transform 0.1s, opacity 0.2s; margin-top: 10px; }
+        button:hover { opacity: 0.9; transform: translateY(-1px); }
+        button:active { transform: translateY(1px); }
+        
+        .secondary-btn { background: transparent; border: 1px solid #3f3f46; color: #a1a1aa; margin-top: 15px; }
+        .secondary-btn:hover { background: #27272a; color: white; }
+
+        .pairing-code { font-size: 56px; letter-spacing: 12px; font-family: monospace; margin: 30px 0; color: var(--success); font-weight: bold; text-shadow: 0 0 20px rgba(16, 185, 129, 0.3); }
+        .timer { font-size: 14px; color: #a1a1aa; margin-bottom: 20px; font-variant-numeric: tabular-nums; }
+        
+        label { display: block; text-align: left; margin-bottom: 6px; font-size: 13px; color: #d4d4d8; font-weight: 500; }
+        .hidden { display: none; }
+        
+        .status-pill { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: bold; margin-bottom: 20px; }
+        .status-pill.online { background: rgba(16, 185, 129, 0.1); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.2); }
+        .status-pill.offline { background: rgba(239, 68, 68, 0.1); color: var(--error); border: 1px solid rgba(239, 68, 68, 0.2); }
+
+        .error-msg { color: var(--error); font-size: 14px; margin-bottom: 15px; display: none; }
+    </style>
+</head>
+<body>
+    <div class="container" id="app">
+        <h1>DevPocket</h1>
+        <h2 id="subtitle">Remote Compute Agent</h2>
+
+        <!-- LOGIN PHASE -->
+        <div id="login-phase">
+            <div id="login-error" class="error-msg">Invalid Credentials</div>
+            
+            <label>Backend URL</label>
+            <input type="text" id="backend-url" placeholder="http://localhost:3000">
+
+            <label>Email</label>
+            <input type="email" id="email" placeholder="user@example.com">
+
+            <label>Password</label>
+            <input type="password" id="password" placeholder="••••••••">
+
+            <button id="auth-btn" onclick="handleAuth()">Sign In</button>
+            <button class="secondary-btn" id="toggle-btn" onclick="toggleAuthMode()">Need an account? Sign Up</button>
+        </div>
+
+        <!-- SETUP PHASE -->
+        <div id="setup-phase" class="hidden">
+            <p style="color: #a1a1aa; margin-bottom: 20px;">Select the directory you want to access remotely.</p>
+            
+            <label>Workspace Root Path</label>
+            <input type="text" id="workspace-path" placeholder="C:/Projects/MyCode">
+
+            <button onclick="handleSetup()">Start Agent</button>
+            <button class="secondary-btn" onclick="handleLogout()">Sign Out</button>
+        </div>
+
+        <!-- DASHBOARD PHASE -->
+        <div id="dashboard-phase" class="hidden">
+            <div id="status-badge" class="status-pill offline">OFFLINE</div>
+            
+            <div id="pairing-view" class="hidden">
+                <div class="pairing-code" id="code-display">------</div>
+                <div class="timer" id="timer">00:00</div>
+                <p style="color: #a1a1aa; font-size: 14px;">Enter this code in your Mobile App</p>
+            </div>
+
+            <div id="idle-view">
+                <p style="margin: 30px 0; color: #a1a1aa;">Agent is running in background.</p>
+                <button onclick="generateCode()">Pair New Device</button>
+            </div>
+
+            <button class="secondary-btn" onclick="handleLogout()">Sign Out</button>
+        </div>
+    </div>
+
+    <script>
+        let currentState = 'LOGIN';
+        let countdownInterval;
+
+        // Auto-load state
+        window.addEventListener('load', fetchStatus);
+        setInterval(fetchStatus, 2000);
+
+        async function fetchStatus() {
+            try {
+                const res = await fetch('/api/status');
+                const data = await res.json();
+
+                // Update Backend Input if empty
+                if (!document.getElementById('backend-url').value && data.config.backendUrl) {
+                    document.getElementById('backend-url').value = data.config.backendUrl;
+                }
+
+                // Handle State Transitions
+                if (data.phase === 'LOGIN') showPhase('login-phase');
+                else if (data.phase === 'SETUP') showPhase('setup-phase');
+                else if (data.phase === 'RUNNING') {
+                    showPhase('dashboard-phase');
+                    updateDashboard(data);
+                }
+
+            } catch (err) { console.error(err); }
+        }
+
+        function showPhase(id) {
+            ['login-phase', 'setup-phase', 'dashboard-phase'].forEach(pid => {
+                document.getElementById(pid).classList.add('hidden');
+            });
+            document.getElementById(id).classList.remove('hidden');
+        }
+
+        function updateDashboard(data) {
+            // Status
+            const badge = document.getElementById('status-badge');
+            if (data.connected) {
+                badge.textContent = 'ONLINE';
+                badge.className = 'status-pill online';
+            } else {
+                badge.textContent = 'OFFLINE';
+                badge.className = 'status-pill offline';
+            }
+
+            // Pairing Code
+            if (data.pairingCode) {
+                document.getElementById('idle-view').classList.add('hidden');
+                document.getElementById('pairing-view').classList.remove('hidden');
+                document.getElementById('code-display').innerText = data.pairingCode;
+                startTimer(data.expiresAt);
+            } else {
+                document.getElementById('pairing-view').classList.add('hidden');
+                document.getElementById('idle-view').classList.remove('hidden');
+            }
+        }
+
+        let isLoginMode = true;
+
+        function toggleAuthMode() {
+            isLoginMode = !isLoginMode;
+            const btn = document.getElementById('auth-btn');
+            const toggle = document.getElementById('toggle-btn');
+            const error = document.getElementById('login-error');
+            
+            error.style.display = 'none';
+
+            if (isLoginMode) {
+                btn.textContent = 'Sign In';
+                toggle.textContent = 'Need an account? Sign Up';
+            } else {
+                btn.textContent = 'Sign Up';
+                toggle.textContent = 'Already have an account? Sign In';
+            }
+        }
+
+        async function handleAuth() {
+            const email = document.getElementById('email').value;
+            const password = document.getElementById('password').value;
+            const backend = document.getElementById('backend-url').value;
+
+            const endpoint = isLoginMode ? '/api/login' : '/api/register';
+
+            try {
+                const res = await fetch(endpoint, {
+                    method: 'POST',
+                    body: JSON.stringify({ email, password, backend })
+                });
+
+                if (res.ok) {
+                    if (!isLoginMode) {
+                        // Auto login after register or just switch mode?
+                        // Let's assume register returns user/token or we just switch to login
+                        // My backend register returns { id, email } but not token.
+                        // So we should switch to login mode and ask user to sign in, OR auto-login.
+                        // Let's just switch to login mode and pre-fill.
+                        alert('Account created! Please Sign In.');
+                        toggleAuthMode();
+                    } else {
+                        fetchStatus();
+                    }
+                } else {
+                    const err = await res.json();
+                    const errorBox = document.getElementById('login-error');
+                    errorBox.textContent = err.error || 'Authentication Failed';
+                    errorBox.style.display = 'block';
+                }
+            } catch (err) {
+                alert('Connection Error');
+            }
+        }
+
+        async function handleSetup() {
+            const path = document.getElementById('workspace-path').value;
+            const res = await fetch('/api/setup', {
+                method: 'POST',
+                body: JSON.stringify({ path })
+            });
+
+            if (res.ok) {
+                fetchStatus();
+            } else {
+                alert('Invalid Path or Permissions Error');
+            }
+        }
+
+        async function handleLogout() {
+            await fetch('/api/logout', { method: 'POST' });
+            location.reload();
+        }
+
+        async function generateCode() {
+            await fetch('/api/pairing', { method: 'POST' });
+            fetchStatus();
+        }
+
+        function startTimer(expiry) {
+            if (countdownInterval) clearInterval(countdownInterval);
+            const target = new Date(expiry).getTime();
+            
+            function update() {
+                const now = new Date().getTime();
+                const distance = target - now;
+
+                if (distance < 0) {
+                    clearInterval(countdownInterval);
+                    document.getElementById('timer').innerText = "EXPIRED";
+                    return;
+                }
+
+                const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
+                const seconds = Math.floor((distance % (1000 * 60)) / 1000);
+                document.getElementById('timer').innerText = `${minutes}:${seconds < 10 ? '0'+seconds : seconds}`;
+            }
+
+            update();
+            countdownInterval = setInterval(update, 1000);
+        }
+    </script>
+</body>
+</html>
